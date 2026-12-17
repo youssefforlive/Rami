@@ -1,9 +1,14 @@
-# Arctic Shift Scraper — Mac 3 Auftrag
+# Arctic Shift Scraper v3 — Mac 3 Auftrag
 
 ## Dein Zeitraum: Dezember 2022 bis Dezember 2026
 
-Du bist eine von 3 parallelen Sessions die Reddit-Daten aus dem Arctic Shift Archiv filtern.
+Du bist eine von 3 parallelen Sessions die Reddit-Daten über die Arctic Shift API filtern.
 Dieser Mac ist für **Dezember 2022 bis Dezember 2026** zuständig (49 Monate).
+
+**ACHTUNG:** Die Daten im Arctic Shift Archiv sind für diesen Zeitraum möglicherweise
+**lückenhaft** (nicht alle Monate vollständig). Das Script läuft trotzdem durch —
+fehlende Daten werden als 0 Treffer geloggt. Am Ende in der stats.json steht
+die tatsächliche Anzahl.
 
 ## Aufteilung gesamt
 
@@ -22,39 +27,32 @@ git clone https://github.com/youssefforlive/Rami.git
 cd Rami
 
 # 2. Dependencies installieren
-pip3 install polars requests openpyxl huggingface_hub
-
-# 3. .env Datei erstellen mit HF Token
-echo "HF_TOKEN=DEIN_HF_TOKEN_HIER" > .env
-# Token bekommst du von Youssef — NICHT ins Repo committen!
+pip3 install requests openpyxl
 ```
 
 ## Scraper starten
 
 ```bash
 cd ~/Desktop/Rami
-python3 -u Daten/arctic_scraper_v2.py \
+python3 -u Daten/arctic_scraper_v3.py \
     --keywords KeywoardAnalyse/keywords_top30_pro_jahr.xlsx \
     --start 2022-12 \
-    --output Daten/results_mac3/ \
-    --workers 3
+    --output Daten/results_mac3/
 ```
 
 ## Was passiert
-- 55 E-Commerce Keywords werden in Reddit-Posts und Kommentaren gesucht
-- Monat für Monat werden Parquet-Dumps von Hugging Face geladen, gefiltert, gelöscht
-- Nur Treffer werden gespeichert, Quelldateien sofort gelöscht
-- Fortschritt im Terminal sichtbar (Monat X/49, Treffer pro Shard)
+- 55 E-Commerce Keywords werden gesucht
+- Pro Monat werden 18 Subreddits über die Arctic Shift API abgefragt
+- Posts und Kommentare werden lokal nach Keywords gefiltert
+- Treffer werden als JSON pro Monat gespeichert
+- Kein großer Download nötig — nur API-Calls (~wenige MB)
 
 ## Nach Abschluss: Ergebnisse benennen und pushen
 
 Die Ergebnisse liegen in `Daten/results_mac3/`. Dort sind:
-- `submissions/` — Posts mit Keyword-Treffern (Parquet pro Monat)
-- `comments/` — Kommentare mit Keyword-Treffern (Parquet pro Monat)
-- `stats.json` — Zusammenfassung (Anzahl Treffer, Dauer, Keywords)
-
-**Dateibenennung prüfen** — jede Parquet-Datei heißt `YYYY-MM.parquet` (z.B. `2023-01.parquet`).
-Das ist korrekt so, nichts umbenennen.
+- `submissions/` — Posts mit Keyword-Treffern (JSON pro Monat)
+- `comments/` — Kommentare mit Keyword-Treffern (JSON pro Monat)
+- `stats.json` — Zusammenfassung
 
 **Zusammenfassungs-Datei erstellen:**
 
@@ -62,7 +60,6 @@ Das ist korrekt so, nichts umbenennen.
 cd ~/Desktop/Rami
 python3 -c "
 import json
-from pathlib import Path
 stats = json.load(open('Daten/results_mac3/stats.json'))
 summary = {
     'maschine': 'Mac 3',
@@ -73,8 +70,9 @@ summary = {
     'treffer_kommentare': stats['total_comments'],
     'dauer_sekunden': stats['duration_seconds'],
     'fertig_am': stats['finished_at'],
-    'quelle': 'Arctic Shift (Hugging Face: open-index/arctic)',
-    'methode': 'Keyword-Regex auf title+selftext (Posts) und body (Kommentare)'
+    'quelle': 'Arctic Shift API (arctic-shift.photon-reddit.com)',
+    'methode': 'API-Abfrage pro Subreddit + lokale Keyword-Filterung',
+    'hinweis': 'Daten ab 2022-12 möglicherweise lückenhaft im Archiv'
 }
 json.dump(summary, open('Daten/results_mac3/zusammenfassung_mac3.json','w'), indent=2, ensure_ascii=False)
 print(json.dumps(summary, indent=2, ensure_ascii=False))
@@ -91,7 +89,7 @@ git push
 ```
 
 ## Wichtig
-- **Nicht** den Zeitraum ändern — andere Macs bearbeiten die restlichen Monate
-- Bei RAM-Problemen: `--workers 2` statt 3
-- Dauer: geschätzt 12-24 Stunden (spätere Jahre haben mehr Daten)
-- Output-Ordner MUSS `results_mac3` heißen — nicht umbenennen
+- **Nicht** den Zeitraum ändern
+- Output-Ordner MUSS `results_mac3` heißen
+- Dauer: geschätzt 3-5 Stunden
+- Bei "Timeout" Meldungen: Script wartet automatisch und versucht erneut
