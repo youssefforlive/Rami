@@ -24,6 +24,17 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
+# Schnellere Downloads via Xet
+os.environ["HF_XET_HIGH_PERFORMANCE"] = "1"
+
+# Token aus .env laden falls vorhanden
+_env_path = Path(__file__).parent.parent / ".env"
+if _env_path.exists():
+    for line in _env_path.read_text().splitlines():
+        if "=" in line and not line.startswith("#"):
+            k, v = line.split("=", 1)
+            os.environ.setdefault(k.strip(), v.strip())
+
 try:
     import polars as pl
 except ImportError:
@@ -68,12 +79,32 @@ def safe_print(msg: str):
 
 
 def load_keywords(path: str) -> list[str]:
-    """Keywords aus Excel, CSV oder TXT laden."""
+    """Keywords aus Excel, CSV oder TXT laden.
+    Für die Rami-xlsx: liest Sheet 'Übersicht', nimmt Keywords mit Urteil 'behalten'.
+    """
     p = Path(path)
     if p.suffix in (".xlsx", ".xls"):
         if openpyxl is None:
             print("ERROR: openpyxl nicht installiert. Bitte: pip install openpyxl")
             sys.exit(1)
+        # Versuche Rami-Format: Sheet "Übersicht" mit Keyword + Urteil
+        try:
+            import openpyxl as oxl
+            wb = oxl.load_workbook(p, read_only=True)
+            if "Übersicht" in wb.sheetnames:
+                ws = wb["Übersicht"]
+                rows = list(ws.iter_rows(values_only=True))
+                keywords = []
+                for r in rows:
+                    if r and r[0] and len(r) >= 14 and r[-1] == "behalten":
+                        keywords.append(str(r[0]).strip())
+                wb.close()
+                if keywords:
+                    return keywords
+            wb.close()
+        except Exception:
+            pass
+        # Fallback: erste Spalte
         df = pl.read_excel(p)
     elif p.suffix == ".csv":
         df = pl.read_csv(p)
@@ -125,21 +156,28 @@ def list_parquet_files(data_type: str, year: int, month: int) -> list[str]:
 
 
 def download_file(remote_path: str, local_path: Path) -> bool:
-    """Lädt eine Parquet-Datei von Hugging Face."""
-    # remote_path: "data/submissions/2015/06/000.parquet"
-    url = f"https://huggingface.co/datasets/open-index/arctic/resolve/main/{remote_path}"
+    """Lädt eine Parquet-Datei von Hugging Face via huggingface_hub + hf_transfer."""
     local_path.parent.mkdir(parents=True, exist_ok=True)
+    token = os.environ.get("HF_TOKEN")
 
     for attempt in range(3):
         try:
-            resp = requests.get(url, stream=True, timeout=300)
-            resp.raise_for_status()
-            with open(local_path, "wb") as f:
-                for chunk in resp.iter_content(chunk_size=131072):
-                    f.write(chunk)
+            from huggingface_hub import hf_hub_download
+            downloaded = hf_hub_download(
+                repo_id="open-index/arctic",
+                filename=remote_path,
+                repo_type="dataset",
+                local_dir=str(local_path.parent),
+                token=token,
+            )
+            # hf_hub_download speichert mit Originalstruktur, verschieben
+            dl_path = Path(downloaded)
+            if dl_path != local_path:
+                shutil.move(str(dl_path), str(local_path))
             return True
         except Exception as e:
             if attempt < 2:
+                safe_print(f"    Retry {attempt+1}: {e}")
                 time.sleep(2 ** attempt)
             else:
                 safe_print(f"    ERROR Download nach 3 Versuchen: {e}")
