@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """
-Arctic Shift Reddit Scraper v3 — API-basiert
-----------------------------------------------
-Statt 1,3 TB Dumps runterzuladen, fragt dieses Script die Arctic Shift API
-pro Subreddit ab und filtert lokal nach Keywords. Massiv schneller.
-
-Nutzung:
-    python3 arctic_scraper_v3.py --keywords keywords.xlsx --start 2015-06 --output results/
+Arctic Shift Reddit Scraper v3 — Threaded Edition
+---------------------------------------------------
+ThreadPoolExecutor statt multiprocessing für I/O-bound API-Calls.
+Jeder Thread bearbeitet einen Monat: alle Posts/Comments laden, lokal filtern.
+Überspringt bereits fertige Monate.
 """
 
 import argparse
@@ -15,8 +13,12 @@ import os
 import re
 import sys
 import time
+import warnings
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
+from threading import Lock
 
 try:
     import requests
@@ -32,15 +34,12 @@ except ImportError:
 # ── Config ──────────────────────────────────────────────────────────────
 
 ARCTIC_API = "https://arctic-shift.photon-reddit.com/api"
-REQUEST_DELAY = 1.5  # Sekunden zwischen Requests
+REQUEST_DELAY = 1.5
 
-# E-Commerce + Vergleichs-Subreddits (aus der Methode-Sheet der xlsx)
 SUBREDDITS = [
-    # E-Commerce
     "shopify", "ecommerce", "dropship", "dropshipping",
     "Etsy", "EtsySellers", "FulfillmentByAmazon", "AmazonSeller",
     "printondemand",
-    # Vergleich/Business
     "Entrepreneur", "smallbusiness", "startups", "sweatystartup",
     "stocks", "investing", "wallstreetbets", "StockMarket", "options",
 ]
@@ -55,13 +54,21 @@ KEEP_FIELDS_COMMENT = [
     "created_utc", "link_id", "parent_id", "permalink"
 ]
 
+print_lock = Lock()
+stats_lock = Lock()
+global_stats = {"posts": 0, "comments": 0, "done": 0, "errors": 0}
+
+
+def log(msg):
+    with print_lock:
+        print(msg, flush=True)
+
 
 def load_keywords(path: str) -> list[str]:
-    """Keywords aus Excel, CSV oder TXT laden."""
     p = Path(path)
     if p.suffix in (".xlsx", ".xls"):
         if openpyxl is None:
-            print("ERROR: openpyxl nicht installiert. Bitte: pip install openpyxl")
+            print("ERROR: openpyxl nicht installiert.")
             sys.exit(1)
         try:
             wb = openpyxl.load_workbook(p, read_only=True)
@@ -78,7 +85,6 @@ def load_keywords(path: str) -> list[str]:
             wb.close()
         except Exception:
             pass
-        # Fallback
         import polars as pl
         df = pl.read_excel(p)
         keywords = df.get_column(df.columns[0]).drop_nulls().to_list()
@@ -88,7 +94,6 @@ def load_keywords(path: str) -> list[str]:
     elif p.suffix == ".txt":
         return [line.strip() for line in p.read_text().splitlines() if line.strip()]
     else:
-        print(f"ERROR: Unbekanntes Format: {p.suffix}")
         sys.exit(1)
 
 
@@ -97,23 +102,21 @@ def build_pattern(keywords: list[str]) -> re.Pattern:
     return re.compile("|".join(escaped), re.IGNORECASE)
 
 
-def api_search(endpoint: str, params: dict, max_retries: int = 5) -> list[dict]:
-    """Einzelner API-Call mit Retry-Logik."""
+def api_search(endpoint: str, params: dict, max_retries: int = 8) -> list[dict]:
     url = f"{ARCTIC_API}/{endpoint}"
     for attempt in range(max_retries):
         try:
-            resp = requests.get(url, params=params, timeout=30)
-            if resp.status_code == 429:
-                wait = min(30, 2 ** (attempt + 1))
-                print(f"      Rate-limited, warte {wait}s...", flush=True)
+            resp = requests.get(url, params=params, timeout=60)
+            if resp.status_code in (429, 422, 500, 502, 503):
+                wait = min(60, 2 ** (attempt + 1))
                 time.sleep(wait)
                 continue
             resp.raise_for_status()
             data = resp.json()
             if data.get("error"):
-                if "Timeout" in str(data["error"]):
-                    wait = min(30, 2 ** (attempt + 1))
-                    print(f"      API Timeout, warte {wait}s...", flush=True)
+                err = str(data["error"])
+                if "Timeout" in err or "Too many" in err:
+                    wait = min(60, 2 ** (attempt + 1))
                     time.sleep(wait)
                     continue
                 return []
@@ -122,12 +125,13 @@ def api_search(endpoint: str, params: dict, max_retries: int = 5) -> list[dict]:
             if attempt < max_retries - 1:
                 time.sleep(2 ** attempt)
             else:
-                print(f"      ERROR: {e}", flush=True)
+                log(f"      API ERROR: {e}")
+                with stats_lock:
+                    global_stats["errors"] += 1
     return []
 
 
 def fetch_all_posts(subreddit: str, after: str, before: str) -> list[dict]:
-    """Holt ALLE Posts eines Subreddits in einem Zeitraum via Pagination."""
     all_posts = []
     params = {
         "subreddit": subreddit,
@@ -136,25 +140,21 @@ def fetch_all_posts(subreddit: str, after: str, before: str) -> list[dict]:
         "limit": 100,
         "sort": "asc",
     }
-
     while True:
         batch = api_search("posts/search", params)
         if not batch:
             break
         all_posts.extend(batch)
-        # Pagination: nächste Seite ab letztem Timestamp
         last_utc = batch[-1].get("created_utc")
         if last_utc:
-            params["after"] = str(last_utc)
+            params["after"] = datetime.utcfromtimestamp(int(last_utc)).strftime("%Y-%m-%dT%H:%M:%S")
         if len(batch) < 100:
             break
         time.sleep(REQUEST_DELAY)
-
     return all_posts
 
 
 def fetch_all_comments(subreddit: str, after: str, before: str) -> list[dict]:
-    """Holt ALLE Kommentare eines Subreddits in einem Zeitraum via Pagination."""
     all_comments = []
     params = {
         "subreddit": subreddit,
@@ -163,7 +163,6 @@ def fetch_all_comments(subreddit: str, after: str, before: str) -> list[dict]:
         "limit": 100,
         "sort": "asc",
     }
-
     while True:
         batch = api_search("comments/search", params)
         if not batch:
@@ -171,16 +170,14 @@ def fetch_all_comments(subreddit: str, after: str, before: str) -> list[dict]:
         all_comments.extend(batch)
         last_utc = batch[-1].get("created_utc")
         if last_utc:
-            params["after"] = str(last_utc)
+            params["after"] = datetime.utcfromtimestamp(int(last_utc)).strftime("%Y-%m-%dT%H:%M:%S")
         if len(batch) < 100:
             break
         time.sleep(REQUEST_DELAY)
-
     return all_comments
 
 
-def filter_posts(posts: list[dict], pattern: re.Pattern) -> list[dict]:
-    """Filtert Posts nach Keywords in title + selftext."""
+def filter_posts(posts, pattern):
     hits = []
     for p in posts:
         text = f"{p.get('title', '')} {p.get('selftext', '')}"
@@ -189,17 +186,75 @@ def filter_posts(posts: list[dict], pattern: re.Pattern) -> list[dict]:
     return hits
 
 
-def filter_comments(comments: list[dict], pattern: re.Pattern) -> list[dict]:
-    """Filtert Kommentare nach Keywords in body."""
+def filter_comments(comments, pattern):
     hits = []
     for c in comments:
-        body = c.get("body", "")
-        if pattern.search(body):
+        if pattern.search(c.get("body", "")):
             hits.append({k: c.get(k) for k in KEEP_FIELDS_COMMENT if k in c})
     return hits
 
 
-def get_months(start: str, end: str | None = None) -> list[tuple[int, int]]:
+def process_month(year, month, pattern, output_dir, month_idx, total_months):
+    month_str = f"{year}-{month:02d}"
+
+    # Skip fertige
+    marker = Path(output_dir) / ".done" / f"{month_str}.done"
+    if marker.exists():
+        log(f"  {month_str} — überspringe (fertig)")
+        with stats_lock:
+            global_stats["done"] += 1
+        return
+
+    after_date = f"{year}-{month:02d}-01"
+    if month < 12:
+        before_date = f"{year}-{month+1:02d}-01"
+    else:
+        before_date = f"{year+1}-01-01"
+
+    log(f"═══ [{month_idx}/{total_months}] {month_str} starte... ═══")
+
+    month_posts = []
+    month_comments = []
+
+    for sub in SUBREDDITS:
+        posts = fetch_all_posts(sub, after_date, before_date)
+        hits_p = filter_posts(posts, pattern) if posts else []
+
+        comments = fetch_all_comments(sub, after_date, before_date)
+        hits_c = filter_comments(comments, pattern) if comments else []
+
+        if hits_p or hits_c:
+            log(f"    {month_str} r/{sub}: {len(hits_p)} Posts, {len(hits_c)} Kommentare")
+            month_posts.extend(hits_p)
+            month_comments.extend(hits_c)
+
+        time.sleep(REQUEST_DELAY)
+
+    # Speichern
+    out_dir = Path(output_dir)
+    sub_file = out_dir / "submissions" / f"{month_str}.json"
+    com_file = out_dir / "comments" / f"{month_str}.json"
+    sub_file.parent.mkdir(parents=True, exist_ok=True)
+    com_file.parent.mkdir(parents=True, exist_ok=True)
+
+    with open(sub_file, "w") as f:
+        json.dump(month_posts, f, ensure_ascii=False)
+    with open(com_file, "w") as f:
+        json.dump(month_comments, f, ensure_ascii=False)
+
+    # Done-Marker
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.touch()
+
+    with stats_lock:
+        global_stats["posts"] += len(month_posts)
+        global_stats["comments"] += len(month_comments)
+        global_stats["done"] += 1
+
+    log(f"  ✓ {month_str} fertig: {len(month_posts)} Posts, {len(month_comments)} Kommentare  [{global_stats['done']}/{total_months}]")
+
+
+def get_months(start, end=None):
     start_dt = datetime.strptime(start, "%Y-%m")
     end_dt = datetime.strptime(end, "%Y-%m") if end else datetime.now()
     months = []
@@ -213,91 +268,57 @@ def get_months(start: str, end: str | None = None) -> list[tuple[int, int]]:
     return months
 
 
-def run(keywords_path: str, start: str, end: str | None, output: str):
+def run(keywords_path, start, end, output, num_workers):
     output_dir = Path(output)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"Keywords laden: {keywords_path}", flush=True)
+    log(f"Keywords laden: {keywords_path}")
     keywords = load_keywords(keywords_path)
-    print(f"  {len(keywords)} Keywords geladen", flush=True)
+    log(f"  {len(keywords)} Keywords geladen")
     pattern = build_pattern(keywords)
 
     months = get_months(start, end)
-    print(f"Zeitraum: {start} bis {end or 'heute'} ({len(months)} Monate)", flush=True)
-    print(f"Subreddits: {len(SUBREDDITS)}", flush=True)
-    print(f"Output: {output_dir.absolute()}\n", flush=True)
+    log(f"Zeitraum: {start} bis {end or 'heute'} ({len(months)} Monate)")
+    log(f"Subreddits: {len(SUBREDDITS)}")
+    log(f"Worker (Threads): {num_workers}")
+    log(f"Output: {output_dir.absolute()}\n")
 
-    total_posts = 0
-    total_comments = 0
     start_time = time.time()
 
-    for i, (year, month) in enumerate(months, 1):
-        month_str = f"{year}-{month:02d}"
-        after_date = f"{year}-{month:02d}-01"
-        if month < 12:
-            before_date = f"{year}-{month+1:02d}-01"
-        else:
-            before_date = f"{year+1}-01-01"
-        print(f"═══ [{i}/{len(months)}] {month_str} ═══", flush=True)
+    with ThreadPoolExecutor(max_workers=num_workers) as executor:
+        futures = {}
+        for idx, (year, month) in enumerate(months, 1):
+            f = executor.submit(process_month, year, month, pattern, str(output_dir), idx, len(months))
+            futures[f] = (year, month)
 
-        month_posts = []
-        month_comments = []
-
-        for sub in SUBREDDITS:
-            # Posts
-            posts = fetch_all_posts(sub, after_date, before_date)
-            hits_p = filter_posts(posts, pattern) if posts else []
-
-            # Kommentare
-            comments = fetch_all_comments(sub, after_date, before_date)
-            hits_c = filter_comments(comments, pattern) if comments else []
-
-            if hits_p or hits_c:
-                print(f"  r/{sub}: {len(hits_p)} Posts, {len(hits_c)} Kommentare", flush=True)
-                month_posts.extend(hits_p)
-                month_comments.extend(hits_c)
-
-            time.sleep(REQUEST_DELAY)
-
-        # Monat speichern
-        if month_posts:
-            out_p = output_dir / "submissions" / f"{month_str}.json"
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            with open(out_p, "w") as f:
-                json.dump(month_posts, f, ensure_ascii=False)
-            total_posts += len(month_posts)
-            print(f"  → {len(month_posts)} Posts gespeichert", flush=True)
-
-        if month_comments:
-            out_c = output_dir / "comments" / f"{month_str}.json"
-            out_c.parent.mkdir(parents=True, exist_ok=True)
-            with open(out_c, "w") as f:
-                json.dump(month_comments, f, ensure_ascii=False)
-            total_comments += len(month_comments)
-            print(f"  → {len(month_comments)} Kommentare gespeichert", flush=True)
-
-        if not month_posts and not month_comments:
-            print(f"  Keine Treffer", flush=True)
+        for f in as_completed(futures):
+            try:
+                f.result()
+            except Exception as e:
+                log(f"  THREAD ERROR bei {futures[f]}: {e}")
 
     elapsed = time.time() - start_time
     hours = int(elapsed // 3600)
     mins = int((elapsed % 3600) // 60)
 
-    print(f"\n{'═'*50}", flush=True)
-    print(f"FERTIG in {hours}h {mins}m", flush=True)
-    print(f"  Posts mit Keywords:      {total_posts}", flush=True)
-    print(f"  Kommentare mit Keywords: {total_comments}", flush=True)
-    print(f"  Ergebnisse in: {output_dir.absolute()}", flush=True)
+    log(f"\n{'═'*50}")
+    log(f"FERTIG in {hours}h {mins}m")
+    log(f"  Posts mit Keywords:      {global_stats['posts']}")
+    log(f"  Kommentare mit Keywords: {global_stats['comments']}")
+    log(f"  Errors:                  {global_stats['errors']}")
+    log(f"  Ergebnisse in: {output_dir.absolute()}")
 
     stats = {
-        "version": "v3-api",
+        "version": "v3-threaded",
         "keywords_file": keywords_path,
         "keywords_count": len(keywords),
         "subreddits": SUBREDDITS,
+        "workers": num_workers,
         "start": start,
         "end": end or "today",
-        "total_submissions": total_posts,
-        "total_comments": total_comments,
+        "total_submissions": global_stats["posts"],
+        "total_comments": global_stats["comments"],
+        "errors": global_stats["errors"],
         "duration_seconds": int(elapsed),
         "finished_at": datetime.now().isoformat()
     }
@@ -306,11 +327,12 @@ def run(keywords_path: str, start: str, end: str | None, output: str):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Arctic Shift Reddit Keyword Scraper v3 (API)")
-    parser.add_argument("--keywords", required=True, help="Pfad zur Keywords-Datei (.xlsx, .csv, .txt)")
-    parser.add_argument("--start", default="2015-06", help="Startmonat (YYYY-MM)")
-    parser.add_argument("--end", default=None, help="Endmonat (YYYY-MM)")
-    parser.add_argument("--output", default="results", help="Output-Ordner")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--keywords", required=True)
+    parser.add_argument("--start", default="2015-06")
+    parser.add_argument("--end", default=None)
+    parser.add_argument("--output", default="results")
+    parser.add_argument("--workers", type=int, default=9)
     args = parser.parse_args()
 
-    run(args.keywords, args.start, args.end, args.output)
+    run(args.keywords, args.start, args.end, args.output, args.workers)
