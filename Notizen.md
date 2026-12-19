@@ -1,1 +1,0 @@
-Arctic Shift Archiv gibt Timestamps  zu prüfen sind die Latenzen für die Timestamps
