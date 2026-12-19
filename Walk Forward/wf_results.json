@@ -1,0 +1,58 @@
+[
+  {
+    "name": "Q1 2016",
+    "is_period": "2015-06-01 \u2192 2015-12-31",
+    "oos_period": "2016-01-01 \u2192 2016-04-30",
+    "chosen_z": 2,
+    "is_sharpe": 9.78,
+    "oos_metrics": {
+      "sharpe": 4.97,
+      "cagr": 16.11,
+      "max_dd": -2.79,
+      "trades": 4,
+      "win_rate": 75.0
+    }
+  },
+  {
+    "name": "Q2 2016",
+    "is_period": "2015-06-01 \u2192 2016-04-30",
+    "oos_period": "2016-05-01 \u2192 2016-08-31",
+    "chosen_z": 2,
+    "is_sharpe": 7.15,
+    "oos_metrics": {
+      "sharpe": 10.51,
+      "cagr": 18.45,
+      "max_dd": -0.45,
+      "trades": 5,
+      "win_rate": 60.0
+    }
+  },
+  {
+    "name": "Q3 2016",
+    "is_period": "2015-06-01 \u2192 2016-08-31",
+    "oos_period": "2016-09-01 \u2192 2016-12-31",
+    "chosen_z": 2,
+    "is_sharpe": 7.85,
+    "oos_metrics": {
+      "sharpe": -3.21,
+      "cagr": -12.5,
+      "max_dd": -5.21,
+      "trades": 6,
+      "win_rate": 16.7
+    }
+  },
+  {
+    "name": "Q1 2017",
+    "is_period": "2015-06-01 \u2192 2016-12-31",
+    "oos_period": "2017-01-01 \u2192 2017-04-30",
+    "chosen_z": 2,
+    "is_sharpe": 4.64,
+    "oos_metrics": {
+      "sharpe": 1.17,
+      "cagr": 8.29,
+      "max_dd": -6.44,
+      "trades": 17,
+      "win_rate": 47.1
+    }
+  }
+]

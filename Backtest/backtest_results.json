@@ -1,0 +1,50 @@
+[
+  {
+    "zscore_threshold": -2,
+    "sharpe": -0.32,
+    "cagr": -22.3,
+    "max_dd": -74.12,
+    "trades": 482,
+    "win_rate": 47.3
+  },
+  {
+    "zscore_threshold": -1,
+    "sharpe": -0.3,
+    "cagr": -21.55,
+    "max_dd": -72.48,
+    "trades": 474,
+    "win_rate": 47.5
+  },
+  {
+    "zscore_threshold": 0,
+    "sharpe": -0.3,
+    "cagr": -18.38,
+    "max_dd": -61.39,
+    "trades": 397,
+    "win_rate": 47.1
+  },
+  {
+    "zscore_threshold": 1,
+    "sharpe": 0.59,
+    "cagr": 5.73,
+    "max_dd": -26.83,
+    "trades": 167,
+    "win_rate": 46.7
+  },
+  {
+    "zscore_threshold": 2,
+    "sharpe": 2.93,
+    "cagr": 8.28,
+    "max_dd": -6.44,
+    "trades": 35,
+    "win_rate": 48.6
+  },
+  {
+    "zscore_threshold": 3,
+    "sharpe": -8.04,
+    "cagr": -0.91,
+    "max_dd": -1.39,
+    "trades": 3,
+    "win_rate": 33.3
+  }
+]
